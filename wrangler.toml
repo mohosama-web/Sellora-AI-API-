@@ -12,6 +12,9 @@ DEAPI_MODEL = "flux-2-klein-4b"
 WINDPAINT_BASE_URL = "https://api.windpaint.ai/v1"
 WINDPAINT_MODEL = "flux-2-klein-4b"
 WORKERS_AI_IMAGE_MODEL = "@cf/black-forest-labs/flux-2-klein-4b"
+GOOGLE_CLIENT_ID = "577826872641-4hagb66s5344j62fuvbckacria5aamhr.apps.googleusercontent.com"
+GOOGLE_REDIRECT_URI = "https://advex-ai.pages.dev/auth/callback"
+FRONTEND_URL = "https://advex-ai.pages.dev"
 
 [ai]
 binding = "AI"
