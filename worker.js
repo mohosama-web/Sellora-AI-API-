@@ -108,11 +108,7 @@ async function hmacSign(secret,data){const k=await crypto.subtle.importKey('raw'
 async function createToken(env,user){const h=b64Encode(JSON.stringify({alg:'HS256',typ:'JWT'}));const b=b64Encode(JSON.stringify({...user,exp:Date.now()+7*24*3600*1000}));const s=await hmacSign(env.JWT_SECRET||'sellora-fallback-secret-change-me',h+'.'+b);return `${h}.${b}.${s}`}
 async function verifyToken(req,env){try{const auth=req.headers.get('Authorization')||'';const token=auth.replace('Bearer ','');if(!token)return null;const p=token.split('.');if(p.length!==3)return null;const exp=await hmacSign(env.JWT_SECRET||'sellora-fallback-secret-change-me',p[0]+'.'+p[1]);if(exp!==p[2])return null;const payload=JSON.parse(b64Decode(p[1]));if(payload.exp&&payload.exp<Date.now())return null;return payload}catch{return null}}
 
-// --- Upstash Redis KV - للعرض بس، ما للرصيد ---
-// الرصيد بقى في جهاز المستخدم بس، السيرفر ما بيخزنو
-// هنا بنخزن حاجتين بس:
-// 1. tx:<transaction_id> -> عشان العرض ما يتضاف مرتين
-// 2. pending:<email> -> رصيد معلق لسه ما استلمو الزول في جهازو
+// --- Upstash Redis KV ---
 async function upstashCmd(env, ...parts){
   if(!env.UPSTASH_REDIS_REST_URL || !env.UPSTASH_REDIS_REST_TOKEN) return null;
   const url = env.UPSTASH_REDIS_REST_URL.replace(/\/$/,'') + '/' + parts.map(p => encodeURIComponent(String(p))).join('/');
@@ -124,7 +120,6 @@ async function upstashCmd(env, ...parts){
 async function kvGet(env, key){ return await upstashCmd(env, 'get', key); }
 async function kvSet(env, key, value){ return await upstashCmd(env, 'set', key, value); }
 async function kvSetNX(env, key, value){
-  // بترجع 1 لو اتسجل أول مرة، 0 لو كان موجود قبل كده
   const r = await upstashCmd(env, 'setnx', key, value);
   return r === 1 || r === '1';
 }
@@ -136,7 +131,7 @@ function getTextKeys(env){return[{type:'groq',key:env.GROQ_KEY1},{type:'groq',ke
 let textCounter=0;
 function pickTextKey(env){const keys=getTextKeys(env);if(!keys.length)throw new Error('لا يوجد أي مفتاح نصي');const i=textCounter%keys.length;textCounter++;return{startIndex:i,keys}}
 async function callGroqWithKey(env,key,userPrompt,maxTokens,systemPrompt){const res=await fetch(`${env.GROQ_BASE_URL||'https://api.groq.com/openai/v1'}/chat/completions`,{method:'POST',headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({model:env.GROQ_MODEL||'qwen/qwen3.8-27b',messages:[{role:'system',content:systemPrompt},{role:'user',content:userPrompt}],temperature:0.7,max_tokens:maxTokens})});if(!res.ok)throw new Error('فشل الاتصال');const d=await res.json();const t=d.choices?.[0]?.message?.content;if(!t)throw new Error('استجابة فارغة');return t}
-async function callGoogleWithKey(env,key,userPrompt,maxTokens,systemPrompt){const res=await fetch(`${env.GOOGLE_STUDIO_BASE_URL||'https://generativelanguage.googleapis.com/v1beta'}/models/${env.GOOGLE_STUDIO_MODEL||'gemma-4-31b-it'}:generateContent?key=${key}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({systemInstruction:{parts:[{text:systemPrompt}]},contents:[{parts:[{text:userPrompt}]}],generationConfig:{temperature:1.0,topP:0.95,topK:64,maxOutputTokens:maxTokens,thinkingConfig:{thinkingLevel:"MINIMAL"}}})});if(!res.ok)throw new Error('فشل الاتصال');const d=await res.json();const parts=d.candidates?.[0]?.content?.parts||[];const t=parts.filter(p=>p.text&&!p.thought).map(p=>p.text).join('').trim();if(!t)throw new Error('استجابة فارغة');return t}
+async function callGoogleWithKey(env,key,userPrompt,maxTokens,systemPrompt){const res=await fetch(`${env.GOOGLE_STUDIO_BASE_URL||'https://generativelanguage.googleapis.com/v1beta'}/models/${env.GOOGLE_STUDIO_MODEL||'gemma-4-31b-it'}:generateContent?key=${key}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({systemInstruction:{parts:[{text:systemPrompt}]},contents:[{parts:[{text:userPrompt}]}],generationConfig:{temperature:1.0,topP:0.95,topK:64,maxOutputTokens:maxTokens}})}) ;if(!res.ok)throw new Error('فشل الاتصال');const d=await res.json();const parts=d.candidates?.[0]?.content?.parts||[];const t=parts.filter(p=>p.text&&!p.thought).map(p=>p.text).join('').trim();if(!t)throw new Error('استجابة فارغة');return t}
 async function callWithTextRotation(env,picked,userPrompt,maxTokens,systemPrompt){const{keys,startIndex}=picked;for(let i=0;i<keys.length;i++){const k=keys[(startIndex+i)%keys.length];try{if(k.type==='groq')return await callGroqWithKey(env,k.key,userPrompt,maxTokens,systemPrompt);if(k.type==='google')return await callGoogleWithKey(env,k.key,userPrompt,maxTokens,systemPrompt)}catch(e){continue}}throw new Error('فشلت جميع مفاتيح النصوص')}
 function getImageKeys(env){return[{type:'deapi',key:env.DEAPI_KEY1},{type:'deapi',key:env.DEAPI_KEY2},{type:'deapi',key:env.DEAPI_KEY3},{type:'deapi',key:env.DEAPI_KEY4},{type:'deapi',key:env.DEAPI_KEY5},{type:'deapi',key:env.DEAPI_KEY6},{type:'deapi',key:env.DEAPI_KEY7},{type:'deapi',key:env.DEAPI_KEY8},{type:'windpaint',key:env.WINDPAINT_KEY1},{type:'windpaint',key:env.WINDPAINT_KEY2},{type:'windpaint',key:env.WINDPAINT_KEY3},{type:'windpaint',key:env.WINDPAINT_KEY4},{type:'windpaint',key:env.WINDPAINT_KEY5},{type:'windpaint',key:env.WINDPAINT_KEY6},{type:'windpaint',key:env.WINDPAINT_KEY7},{type:'windpaint',key:env.WINDPAINT_KEY8},{type:'workers-ai',key:'workers-ai'}].filter(k=>k.key)}
 let imageCounter=0;
@@ -192,25 +187,35 @@ if(url.pathname==='/api/auth/google'&&request.method==='POST'){try{const{credent
 if(url.pathname==='/api/me'&&request.method==='GET'){const u=await verifyToken(request,env);if(!u)return json({error:'يرجى تسجيل الدخول'},401);return json({user:{email:u.email,name:u.name,pic:u.pic||u.picture||'',picture:u.pic||u.picture||''}})}
 if(url.pathname==='/api/me/update'&&request.method==='POST'){const u=await verifyToken(request,env);if(!u)return json({error:'يرجى تسجيل الدخول'},401);const b=await request.json();const updated={email:u.email,name:(b.name||'').trim()||u.name,pic:b.pic||b.picture||u.pic||'',picture:b.pic||b.picture||u.pic||''};const token=await createToken(env,updated);return json({user:updated,token})}
 if(url.pathname==='/api/auto-login'&&request.method==='GET')return json({user:null});
-if(url.pathname==='/api/offerwall/url'&&request.method==='GET'){const user=await verifyToken(request,env);if(!user)return json({error:'يرجى تسجيل الدخول'},401);const wallUrl=`${env.ADSWED_WALL_URL||'https://offers.adswedmedia.com/wall'}?user_id=${encodeURIComponent(user.email)}&subid=${encodeURIComponent(user.email)}`;return json({url:wallUrl,title:'أكمل عرضاً واحداً واحصل على 10 صور مجاناً الآن'})}
+if(url.pathname==='/api/offerwall/url'&&request.method==='GET'){const user=await verifyToken(request,env);if(!user)return json({error:'يرجى تسجيل الدخول'},401);const wallUrl=`${env.ADSWED_WALL_URL||'https://offers.adswedmedia.com/wall'}?user_id=${encodeURIComponent(user.email)}&subid=${encodeURIComponent(user.email)}`;return json({url:wallUrl,title:'🎁 هديتك بانتظارك - أنجز مهمة واحصل على 10 صور مجاناً'})}
+if(url.pathname==='/api/image-proxy'&&request.method==='GET'){
+  const imgUrl = url.searchParams.get('url');
+  if(!imgUrl) return json({error:'مافي رابط'},400);
+  try{
+    const r = await fetch(imgUrl);
+    if(!r.ok) return json({error:'فشل تحميل الصورة'},500);
+    const buf = await r.arrayBuffer();
+    return new Response(buf, {headers:{...cors,'Content-Type': r.headers.get('Content-Type')||'image/png','Cache-Control':'public, max-age=86400'}});
+  }catch(e){ return json({error:'فشل تحميل الصورة'},500); }
+}
 
-// --- Postback Adswed - KV بس للعرض، الرصيد في جهاز المستخدم ---
+// --- Postback Adswed - هو الوحيد البيمشي لـ Redis ---
 if(url.pathname==='/api/adswed-postback'){
   const user_id = url.searchParams.get('user_id') || url.searchParams.get('subid') || url.searchParams.get('email');
   const secret = url.searchParams.get('secret') || url.searchParams.get('key') || url.searchParams.get('token');
   const txid = url.searchParams.get('transaction_id') || url.searchParams.get('txid') || url.searchParams.get('click_id');
   const amount = parseInt(url.searchParams.get('amount') || url.searchParams.get('reward') || '10') || 10;
-  if(env.ADSWED_POSTBACK_SECRET && secret !== env.ADSWED_POSTBACK_SECRET){
+  if(!env.ADSWED_POSTBACK_SECRET){
+    return json({ok:false, error:'Postback Secret غير مضبوط في السيرفر'}, 500);
+  }
+  if(secret !== env.ADSWED_POSTBACK_SECRET){
     return json({ok:false, error:'secret غلط'}, 403);
   }
   if(!user_id) return json({ok:false, error:'مافي user_id'}, 400);
-  // 1. منع التكرار - لو نفس الـ txid جا تاني، ما نضيف تاني
   if(txid){
     const isNew = await kvSetNX(env, 'tx:' + txid, user_id);
     if(!isNew) return json({ok:true, duplicate:true, message:'تمت إضافته من قبل'});
   }
-  // 2. سجل رصيد معلق - الفرونت حيستلمو بعدين ويزيدو في جهازو
-  // ما بنخزن الرصيد النهائي هنا، بس المعلّق
   if(amount > 0){
     await kvIncrBy(env, 'pending:' + user_id.toLowerCase(), amount);
   }
@@ -218,7 +223,6 @@ if(url.pathname==='/api/adswed-postback'){
 }
 if(url.pathname==='/api/offerwall/callback'){return json({ok:true,message:'استخدم /api/adswed-postback'})}
 
-// --- توليد الصورة - من غير فحص رصيد في السيرفر، الرصيد في جهاز المستخدم ---
 if(url.pathname==='/api/generate-image'&&request.method==='POST'){
   const user=await verifyToken(request,env);
   if(!user)return json({error:'يرجى تسجيل الدخول أولاً'},401);
@@ -236,7 +240,6 @@ if(url.pathname==='/api/generate-image'&&request.method==='POST'){
     const enhanced=await enhanceImagePromptOnly(env,promptForGemma,{product,category:payload.category||'',productFeatures:payload.productFeatures||'',price:payload.price||'',offer:payload.offer||''});
     const imageUrl=await generateKleinImage(env,enhanced,productImageUrl);
     if(!imageUrl)return json({error:'فشل توليد الصورة، يرجى المحاولة مرة أخرى'},500);
-    // ملحوظة: ما بنخصم هنا، الفرونت هو البيخصم 1 في localStorage
     return json({success:true,imageUrl});
   }catch(e){return json({error:'فشل توليد الصورة: '+(e.message||'')},500)}
 }
@@ -246,24 +249,9 @@ if(url.pathname==='/api/ads'&&request.method==='POST')return json({ok:true});
 if(url.pathname==='/api/ads/delete'&&request.method==='POST')return json({ok:true});
 if(url.pathname==='/api/feedback'&&request.method==='POST')return json({ok:true});
 
-// --- الرصيد المعلق - الفرونت يسحبوا ويضيفو في جهازو ---
-if(url.pathname==='/api/image-credits'&&request.method==='GET'){
-  const u=await verifyToken(request,env);
-  if(!u)return json({showCredits:false,credits:0,pending:0});
-  const pendingRaw = await kvGet(env, 'pending:' + u.email.toLowerCase());
-  const pending = pendingRaw === null ? 0 : parseInt(pendingRaw) || 0;
-  // credits هنا معناها pending بس، الرصيد الحقيقي في جهاز المستخدم
-  return json({showCredits:true,credits:pending,pending});
-}
-if(url.pathname==='/api/credits/claim'&&request.method==='POST'){
-  const u=await verifyToken(request,env);
-  if(!u)return json({error:'يرجى تسجيل الدخول'},401);
-  const key = 'pending:' + u.email.toLowerCase();
-  const pendingRaw = await kvGet(env, key);
-  const pending = pendingRaw === null ? 0 : parseInt(pendingRaw) || 0;
-  if(pending > 0) await kvDel(env, key);
-  return json({ok:true, claimed: pending});
-}
+// ✅ شلت /api/image-credits و /api/credits/claim من هنا - نهائياً - عشان Postback يبقى هو الوحيد البيمشي لـ Redis
+// ✅ العداد بقى في الجهاز بس - والـ 10 بتيجي من ?reward=10
+
 if(url.pathname==='/api/generate-trial'&&request.method==='POST'){const body=await request.json();const err=validateRequiredServer(body);if(err)return json({error:err},400);try{const out=await generate(env,body);return json({...out,trial:true})}catch(e){return json({error:'حدثت مشكلة في توليد الإعلان - يرجى المحاولة مرة أخرى'},500)}}
 if(url.pathname==='/api/generate'&&request.method==='POST'){const user=await verifyToken(request,env);if(!user)return json({error:'يرجى تسجيل الدخول أولاً للمتابعة.'},401);const body=await request.json();const err=validateRequiredServer(body);if(err)return json({error:err},400);try{const out=await generate(env,body);return json(out)}catch(e){return json({error:'حدثت مشكلة في توليد الإعلان - يرجى المحاولة مرة أخرى'},500)}}
 return new Response('غير موجود',{status:404,headers:cors})
